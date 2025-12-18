@@ -1,0 +1,367 @@
+package com.Invvo.service;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import com.Invvo.dto.SaleDTO;
+import com.Invvo.entity.Product;
+import com.Invvo.entity.ProductDetails;
+import com.Invvo.entity.Sale;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.BusinessProfileRepository;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.ProductDetailsRepository;
+import com.Invvo.repository.SaleRepository;
+import com.Invvo.utility.Utilities;
+
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.*;
+import java.util.stream.Collectors;
+
+@Service
+public class SaleServiceImpl implements SaleService {
+
+    @Autowired
+    private SaleRepository saleRepository;
+
+    @Autowired
+    private ProductRepository productRepository;
+
+    @Autowired
+    private BusinessProfileRepository businessProfileRepository;
+
+    @Autowired
+    private ProductDetailsRepository productDetailsRepository;
+    
+    private static final ZoneId LOCAL_ZONE_ID = ZoneId.of("Asia/Kolkata");
+    private static final ZoneId UTC_ZONE_ID = ZoneId.of("UTC");
+
+    @Override
+    public SaleDTO addSale(SaleDTO saleDTO) throws JobPortalException {
+        businessProfileRepository.findById(saleDTO.getBusinessId())
+                .orElseThrow(() -> new JobPortalException("Business not found"));
+
+        validatePaymentStatus(saleDTO);
+
+        double totalRevenue = 0, totalCost = 0;
+
+        for (SaleDTO.ProductSaleInfo productSale : saleDTO.getProducts()) {
+            Product product = productRepository.findByIdAndBusinessId(productSale.getProductId(), saleDTO.getBusinessId())
+                    .orElseThrow(() -> new JobPortalException("Product not found for this business"));
+
+            if (product.getCurrentStock() < productSale.getQuantitySold()) {
+                throw new JobPortalException("Not enough stock for product: " + product.getId());
+            }
+
+            ProductDetails productDetails = productDetailsRepository.findById(product.getProductDetailId())
+                    .orElseThrow(() -> new JobPortalException("Product details not found"));
+
+            double sellingPrice = productDetails.getPrice();
+            double purchasePrice = product.getCogs();
+            String productName = productDetails.getName();
+            
+            if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+                purchasePrice = product.getSuppliers().stream()
+                        .mapToDouble(Product.SupplierInfo::getPurchasePrice)
+                        .min()
+                        .orElse(purchasePrice);
+            }
+            productSale.setSellingPrice(sellingPrice);
+            productSale.setPurchasePrice(purchasePrice);
+            productSale.setName(productName);
+
+            double revenue = productSale.getQuantitySold() * sellingPrice;
+            double cost = productSale.getQuantitySold() * purchasePrice;
+            totalRevenue += revenue;
+            totalCost += cost;
+
+            product.setCurrentStock(product.getCurrentStock() - productSale.getQuantitySold());
+            productRepository.save(product);
+        }
+
+        double profitLoss = totalRevenue - totalCost;
+        
+        long sequence = Utilities.getNextSequence("sale");
+        String saleId = String.format("SALE%09d", sequence);
+        saleDTO.setSaleId(saleId);
+
+        Date saleDate = saleDTO.getSaleDate() != null ? saleDTO.getSaleDate() : new Date();
+        Date updateAt = saleDTO.getUpdatedAt() != null ? saleDTO.getUpdatedAt() : new Date();
+        Date createdAt = saleDTO.getCreatedAt() != null ? saleDTO.getCreatedAt() : new Date();
+
+        // Set payment due date if payment is not PAID
+        Date paymentDueDate = null;
+        if (saleDTO.getPaymentDueDays() != null && !"PAID".equalsIgnoreCase(saleDTO.getPaymentStatus())) {
+            Calendar calendar = Calendar.getInstance();
+            calendar.setTime(saleDate);
+            calendar.add(Calendar.DAY_OF_YEAR, saleDTO.getPaymentDueDays());
+            paymentDueDate = calendar.getTime();
+        }
+
+        // Set due amount for partial/unpaid payments
+        if (saleDTO.getCustomerInfo() == null) {
+            saleDTO.setCustomerInfo(new SaleDTO.CustomerInfo());
+        }
+        if ("PARTIAL".equalsIgnoreCase(saleDTO.getPaymentStatus())) {
+            saleDTO.getCustomerInfo().setDueAmount(totalRevenue - getTotalPaidAmount(saleDTO.getPaymentRecords()));
+        } else if ("UNPAID".equalsIgnoreCase(saleDTO.getPaymentStatus())) {
+            saleDTO.getCustomerInfo().setDueAmount(totalRevenue);
+        }
+
+        Sale sale = Sale.builder()
+                .saleId(saleId)
+                .businessId(saleDTO.getBusinessId())
+                .products(saleDTO.getProducts())
+                .totalRevenue(totalRevenue)
+                .totalCost(totalCost)
+                .profitLoss(profitLoss)
+                .saleDate(saleDate)
+                .paymentStatus(saleDTO.getPaymentStatus().toUpperCase())
+                .customerInfo(saleDTO.getCustomerInfo())
+                .createdAt(createdAt)
+                .updatedAt(updateAt)
+                .paymentDueDate(paymentDueDate)
+                .paymentRecords(saleDTO.getPaymentRecords())
+                .build();
+
+        saleRepository.save(sale);
+        return sale.toDTO();
+    }
+
+    private void validatePaymentStatus(SaleDTO saleDTO) throws JobPortalException {
+        String paymentStatus = saleDTO.getPaymentStatus().toUpperCase();
+        if (!Arrays.asList("PAID", "UNPAID", "PARTIAL").contains(paymentStatus)) {
+            throw new JobPortalException("Invalid payment status. Must be PAID, UNPAID, or PARTIAL");
+        }
+
+        if ("UNPAID".equals(paymentStatus) || "PARTIAL".equals(paymentStatus)) {
+            if (saleDTO.getCustomerInfo() == null ||
+                saleDTO.getCustomerInfo().getCustomerName() == null || saleDTO.getCustomerInfo().getCustomerName().isEmpty() ||
+                saleDTO.getCustomerInfo().getCustomerPhone() == null || saleDTO.getCustomerInfo().getCustomerPhone().isEmpty()) {
+                throw new JobPortalException("Customer name and phone are required for unpaid/partial sales");
+            }
+        }
+
+        if ("PARTIAL".equals(paymentStatus)) {
+            if (saleDTO.getPaymentRecords() == null || saleDTO.getPaymentRecords().isEmpty()) {
+                throw new JobPortalException("Payment records are required for partial payments");
+            }
+            double totalPaid = getTotalPaidAmount(saleDTO.getPaymentRecords());
+            if (totalPaid <= 0 || totalPaid >= saleDTO.getTotalRevenue()) {
+                throw new JobPortalException("Partial payment amount must be greater than 0 and less than total amount");
+            }
+        }
+    }
+
+    private double getTotalPaidAmount(List<SaleDTO.PaymentRecord> paymentRecords) {
+        if (paymentRecords == null) return 0;
+        return paymentRecords.stream().mapToDouble(SaleDTO.PaymentRecord::getAmount).sum();
+    }
+
+    @Override
+    public void cancelSale(String saleId) throws JobPortalException {
+        Sale sale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+
+        for (SaleDTO.ProductSaleInfo productSale : sale.getProducts()) {
+            Product product = productRepository.findById(productSale.getProductId())
+                    .orElseThrow(() -> new JobPortalException("Product not found: " + productSale.getProductId()));
+
+            product.setCurrentStock(product.getCurrentStock() + productSale.getQuantitySold());
+            productRepository.save(product);
+        }
+
+        saleRepository.deleteById(saleId);
+    }
+
+    @Override
+    public List<SaleDTO> getAllSales() {
+        return saleRepository.findAll()
+                .stream()
+                .map(Sale::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public SaleDTO getSaleById(String saleId) throws JobPortalException {
+        return saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId))
+                .toDTO();
+    }
+
+    @Override
+    public List<SaleDTO> getAllSalesByBusinessId(String businessId) {
+        return saleRepository.findByBusinessId(businessId)
+                .stream()
+                .map(Sale::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public SaleDTO modifySale(String saleId, SaleDTO updatedSaleDTO) throws JobPortalException {
+        Sale existingSale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+
+        validatePaymentStatus(updatedSaleDTO);
+
+        // Create a map of old product quantities for easy lookup
+        Map<String, Integer> oldProductQuantities = new HashMap<>();
+        for (SaleDTO.ProductSaleInfo oldProductSale : existingSale.getProducts()) {
+            oldProductQuantities.put(oldProductSale.getProductId(), oldProductSale.getQuantitySold());
+        }
+
+        // Create a map of new product quantities
+        Map<String, Integer> newProductQuantities = new HashMap<>();
+        for (SaleDTO.ProductSaleInfo newProductSale : updatedSaleDTO.getProducts()) {
+            newProductQuantities.put(newProductSale.getProductId(), newProductSale.getQuantitySold());
+        }
+
+        // First validate all stock changes before making any updates
+        for (SaleDTO.ProductSaleInfo newProductSale : updatedSaleDTO.getProducts()) {
+            Product product = productRepository.findByIdAndBusinessId(newProductSale.getProductId(), existingSale.getBusinessId())
+                    .orElseThrow(() -> new JobPortalException("Product not found: " + newProductSale.getProductId()));
+
+            int oldQuantity = oldProductQuantities.getOrDefault(newProductSale.getProductId(), 0);
+            int quantityChange = newProductSale.getQuantitySold() - oldQuantity;
+
+            // Check if we're increasing the quantity (which would reduce stock)
+            if (quantityChange > 0 && product.getCurrentStock() < quantityChange) {
+                throw new JobPortalException("Not enough stock for product: " + newProductSale.getProductId() + 
+                    ". Available: " + product.getCurrentStock() + ", Requested increase: " + quantityChange);
+            }
+        }
+
+        // Now process the actual stock updates
+        for (SaleDTO.ProductSaleInfo newProductSale : updatedSaleDTO.getProducts()) {
+            Product product = productRepository.findByIdAndBusinessId(newProductSale.getProductId(), existingSale.getBusinessId())
+                    .orElseThrow(() -> new JobPortalException("Product not found: " + newProductSale.getProductId()));
+
+            int oldQuantity = oldProductQuantities.getOrDefault(newProductSale.getProductId(), 0);
+            int quantityChange = newProductSale.getQuantitySold() - oldQuantity;
+
+            // Update product stock
+            product.setCurrentStock(product.getCurrentStock() - quantityChange);
+            productRepository.save(product);
+
+            // Set product details
+            ProductDetails productDetails = productDetailsRepository.findById(product.getProductDetailId())
+                    .orElseThrow(() -> new JobPortalException("Product details not found"));
+
+            newProductSale.setSellingPrice(productDetails.getPrice());
+            newProductSale.setPurchasePrice(product.getCogs());
+            newProductSale.setName(productDetails.getName());
+        }
+
+        // Calculate new totals
+        double totalRevenue = 0, totalCost = 0;
+        for (SaleDTO.ProductSaleInfo productSale : updatedSaleDTO.getProducts()) {
+            totalRevenue += productSale.getQuantitySold() * productSale.getSellingPrice();
+            totalCost += productSale.getQuantitySold() * productSale.getPurchasePrice();
+        }
+        double profitLoss = totalRevenue - totalCost;
+
+        // Update payment status and due amount
+        String paymentStatus = updatedSaleDTO.getPaymentStatus().toUpperCase();
+        
+        if (updatedSaleDTO.getCustomerInfo() == null) {
+            updatedSaleDTO.setCustomerInfo(new SaleDTO.CustomerInfo());
+        }
+        
+        if ("PARTIAL".equals(paymentStatus)) {
+            double totalPaid = getTotalPaidAmount(updatedSaleDTO.getPaymentRecords());
+            updatedSaleDTO.getCustomerInfo().setDueAmount(totalRevenue - totalPaid);
+        } else if ("UNPAID".equals(paymentStatus)) {
+            updatedSaleDTO.getCustomerInfo().setDueAmount(totalRevenue);
+        }
+
+        // Update payment due date if needed
+        Date paymentDueDate = existingSale.getPaymentDueDate();
+        if (updatedSaleDTO.getPaymentDueDays() != null && !"PAID".equals(paymentStatus)) {
+            Calendar calendar = Calendar.getInstance();
+            calendar.setTime(updatedSaleDTO.getSaleDate() != null ? updatedSaleDTO.getSaleDate() : existingSale.getSaleDate());
+            calendar.add(Calendar.DAY_OF_YEAR, updatedSaleDTO.getPaymentDueDays());
+            paymentDueDate = calendar.getTime();
+        }
+
+        // Update the sale
+        existingSale.setProducts(updatedSaleDTO.getProducts());
+        existingSale.setTotalRevenue(totalRevenue);
+        existingSale.setTotalCost(totalCost);
+        existingSale.setProfitLoss(profitLoss);
+        existingSale.setPaymentStatus(paymentStatus);
+        existingSale.setCustomerInfo(updatedSaleDTO.getCustomerInfo());
+        existingSale.setUpdatedAt(new Date());
+        existingSale.setPaymentDueDate(paymentDueDate);
+        existingSale.setPaymentRecords(updatedSaleDTO.getPaymentRecords());
+
+        saleRepository.save(existingSale);
+        return existingSale.toDTO();
+    }
+
+    @Override
+    public SaleDTO recordPayment(String saleId, SaleDTO.PaymentRecord paymentRecord) throws JobPortalException {
+        Sale sale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+
+        if (paymentRecord.getAmount() <= 0) {
+            throw new JobPortalException("Payment amount must be greater than 0");
+        }
+
+        if (paymentRecord.getPaymentDate() == null) {
+            paymentRecord.setPaymentDate(new Date());
+        }
+
+        List<SaleDTO.PaymentRecord> paymentRecords = sale.getPaymentRecords();
+        if (paymentRecords == null) {
+            paymentRecords = new ArrayList<>();
+        }
+        paymentRecords.add(paymentRecord);
+
+        double totalPaid = getTotalPaidAmount(paymentRecords);
+        double totalAmount = sale.getTotalRevenue();
+
+        if (totalPaid >= totalAmount) {
+            sale.setPaymentStatus("PAID");
+            sale.getCustomerInfo().setDueAmount(0);
+        } else if (totalPaid > 0) {
+            sale.setPaymentStatus("PARTIAL");
+            sale.getCustomerInfo().setDueAmount(totalAmount - totalPaid);
+        }
+
+        sale.setPaymentRecords(paymentRecords);
+        sale.setUpdatedAt(new Date());
+        saleRepository.save(sale);
+
+        return sale.toDTO();
+    }
+
+    @Override
+    public List<SaleDTO> getPendingPayments(String businessId) {
+        return saleRepository.findByBusinessId(businessId).stream()
+                .filter(sale -> !"PAID".equals(sale.getPaymentStatus()))
+                .map(Sale::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<SaleDTO> checkPaymentAlerts(String businessId) {
+        Date currentDate = new Date();
+        List<String> pendingStatuses = Arrays.asList("UNPAID", "PARTIAL");
+        return saleRepository.findByBusinessId(businessId).stream()
+                .filter(sale -> pendingStatuses.contains(sale.getPaymentStatus()))
+                .filter(sale -> sale.getPaymentDueDate() != null && sale.getPaymentDueDate().before(currentDate))
+                .map(Sale::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public void importSalesFromExcel(List<SaleDTO> sales) throws JobPortalException {
+        for (SaleDTO saleDTO : sales) {
+            try {
+                this.addSale(saleDTO);
+            } catch (JobPortalException e) {
+                throw new JobPortalException("Error importing sale: " + e.getMessage());
+            }
+        }
+    }
+}

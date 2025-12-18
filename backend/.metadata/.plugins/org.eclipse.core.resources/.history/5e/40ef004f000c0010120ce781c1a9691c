@@ -1,0 +1,59 @@
+package com.Invvo.api;
+
+import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import com.Invvo.dto.SaleDTO;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.service.SaleService;
+
+@RestController
+@RequestMapping("/sales")
+public class SaleApi {
+
+    @Autowired
+    private SaleService saleService;
+
+    @PostMapping
+    public ResponseEntity<?> createSale(@RequestBody SaleDTO dto) {
+        try {
+            SaleDTO createdSale = saleService.addSale(dto);
+            return ResponseEntity.status(HttpStatus.CREATED).body(createdSale);
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error creating sale: " + e.getMessage()
+            );
+        }
+    }
+
+    @DeleteMapping("/{saleId}")
+    public ResponseEntity<?> cancelSale(@PathVariable String saleId) {
+        try {
+            saleService.cancelSale(saleId);
+            return ResponseEntity.ok("Sale canceled successfully.");
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
+                "Error canceling sale: " + e.getMessage()
+            );
+        }
+    }
+
+    @GetMapping
+    public ResponseEntity<List<SaleDTO>> getAllSales() {
+        return ResponseEntity.ok(saleService.getAllSales());
+    }
+
+    @GetMapping("/{saleId}")
+    public ResponseEntity<?> getSaleById(@PathVariable String saleId) {
+        try {
+            return ResponseEntity.ok(saleService.getSaleById(saleId));
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
+                "Error fetching sale: " + e.getMessage()
+            );
+        }
+    }
+}

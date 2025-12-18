@@ -1,0 +1,277 @@
+package com.Invvo.service;
+
+import com.Invvo.dto.SellerDTO;
+import com.Invvo.dto.SellerDTO.ProductInfo;
+import com.Invvo.entity.Product;
+import com.Invvo.entity.Seller;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.SellerRepository;
+import com.Invvo.utility.ExcelHelper;
+import com.Invvo.utility.Utilities;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SellerServiceImpl implements SellerService {
+
+    private final SellerRepository sellerRepository;
+    private final ProductRepository productRepository;
+
+    @Override
+    @Transactional
+    public SellerDTO createSeller(SellerDTO sellerDTO) throws JobPortalException {
+        try {
+            // Generate seller ID
+            long sequence = Utilities.getNextSequence("seller");
+            String sellerId = String.format("Supplier%05d", sequence);
+            
+            // Create seller entity
+            Seller seller = sellerDTO.toEntity();
+            Date now = new Date();
+            
+            seller.setId(sellerId);
+            seller.setCreatedAt(now);
+            seller.setUpdatedAt(now);
+            
+            // Save seller first
+            Seller savedSeller = sellerRepository.save(seller);
+            
+            // If seller has products, update each product's supplier info
+            if (sellerDTO.getProducts() != null && !sellerDTO.getProducts().isEmpty()) {
+                updateProductSupplierInfo(savedSeller.getId(), sellerDTO.getProducts());
+            }
+            
+            return SellerDTO.fromEntity(savedSeller);
+        } catch (Exception e) {
+            log.error("Error creating seller", e);
+            throw new JobPortalException("Failed to create seller: " + e.getMessage());
+        }
+    }
+
+    
+
+	@Override
+    @Transactional
+    public SellerDTO updateSeller(String sellerId, SellerDTO sellerDTO) {
+        // Find existing seller
+        Seller existingSeller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found with id: " + sellerId));
+
+        // Get current products before update
+        List<Seller.ProductInfo> currentProducts = existingSeller.getProducts();
+        
+        // Update seller details
+        existingSeller.setName(sellerDTO.getName());
+        existingSeller.setContact(sellerDTO.getContact());
+        existingSeller.setEmail(sellerDTO.getEmail());
+        existingSeller.setGstNo(sellerDTO.getGstNo());
+        
+        // Update products if provided
+        if (sellerDTO.getProducts() != null) {
+            existingSeller.setProducts(sellerDTO.getProducts().stream()
+                    .map(p -> new Seller.ProductInfo(p.getProductId(), p.getProductName(), p.getPrice()))
+                    .collect(Collectors.toList()));
+        }
+        
+        existingSeller.setUpdatedAt(new Date());
+
+        // Save updated seller
+        Seller updatedSeller = sellerRepository.save(existingSeller);
+        
+        // Update product supplier information if products changed
+        if (sellerDTO.getProducts() != null) {
+            updateProductSupplierInfo(sellerId, sellerDTO.getProducts());
+            
+            // Handle removed products
+            if (currentProducts != null) {
+                handleRemovedProducts(sellerId, currentProducts, sellerDTO.getProducts());
+            }
+        }
+        
+        return SellerDTO.fromEntity(updatedSeller);
+    }
+
+    @Override
+    @Transactional
+    public void deleteSeller(String sellerId) {
+        // Find seller first to get products
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found with id: " + sellerId));
+        
+        // Remove this seller from all associated products
+        if (seller.getProducts() != null && !seller.getProducts().isEmpty()) {
+            removeSellerFromProducts(sellerId, seller.getProducts());
+        }
+        
+        // Delete the seller
+        sellerRepository.deleteById(sellerId);
+    }
+
+    @Override
+    public List<SellerDTO> getAllSellers(String businessId) {
+        return sellerRepository.findByBusinessId(businessId).stream()
+                .map(SellerDTO::fromEntity)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public SellerDTO getSellerById(String sellerId) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found with id: " + sellerId));
+        return SellerDTO.fromEntity(seller);
+    }
+    
+    @Override
+    @Transactional
+    public SellerDTO addProductsFromExcel(String sellerId, MultipartFile file) throws Exception {
+        // Find existing seller
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found with id: " + sellerId));
+
+        // Parse products from Excel
+        List<Seller.ProductInfo> newProducts = ExcelHelper.parseProductExcel(file);
+        
+        if (newProducts == null || newProducts.isEmpty()) {
+            throw new IllegalArgumentException("No products found in the Excel file");
+        }
+        
+        // Merge with existing products (avoid duplicates)
+        List<Seller.ProductInfo> updatedProducts = seller.getProducts() != null ? 
+                new ArrayList<>(seller.getProducts()) : new ArrayList<>();
+        
+        for (Seller.ProductInfo newProduct : newProducts) {
+            if (updatedProducts.stream().noneMatch(p -> p.getProductId().equals(newProduct.getProductId()))) {
+                updatedProducts.add(newProduct);
+            }
+        }
+        
+        // Update seller
+        seller.setProducts(updatedProducts);
+        seller.setUpdatedAt(new Date());
+        Seller updatedSeller = sellerRepository.save(seller);
+        
+        // Update product supplier information for new products
+        updateProductSupplierInfo(sellerId, newProducts);
+        
+        return SellerDTO.fromEntity(updatedSeller);
+    }
+
+    /**
+     * Updates product records with supplier information for the given seller
+     */
+    private void updateProductSupplierInfo(String sellerId, List<Seller.ProductInfo> productInfos) {
+        for (Seller.ProductInfo productInfo : productInfos) {
+            Optional<Product> productOpt = productRepository.findById(productInfo.getProductId());
+            
+            if (productOpt.isPresent()) {
+                Product product = productOpt.get();
+                List<Product.SupplierInfo> suppliers = product.getSuppliers() != null ? 
+                        new ArrayList<>(product.getSuppliers()) : new ArrayList<>();
+                
+                // Check if supplier already exists
+                Optional<Product.SupplierInfo> existingSupplier = suppliers.stream()
+                        .filter(s -> s.getSupplierId().equals(sellerId))
+                        .findFirst();
+                
+                if (existingSupplier.isPresent()) {
+                    // Update existing supplier
+                    Product.SupplierInfo supplier = existingSupplier.get();
+                    supplier.setPurchasePrice(productInfo.getPrice());
+                    // Maintain existing priority
+                } else {
+                    // Add new supplier with next priority
+                    suppliers.add(new Product.SupplierInfo(
+                            sellerId,
+                            productInfo.getPrice(),
+                            suppliers.size() + 1  // Next priority number
+                    ));
+                }
+                
+                // Update product
+                product.setSuppliers(suppliers);
+                product.setUpdatedAt(new Date());
+                productRepository.save(product);
+            } else {
+                log.warn("Product not found with id: {}", productInfo.getProductId());
+            }
+        }
+    }
+
+    /**
+     * Handles products that were removed from a seller's list
+     */
+    private void handleRemovedProducts(String sellerId, 
+                                     List<Seller.ProductInfo> oldProducts, 
+                                     List<Seller.ProductInfo> newProducts) {
+        // Find products that were in old list but not in new list
+        List<String> removedProductIds = oldProducts.stream()
+                .map(Seller.ProductInfo::getProductId)
+                .filter(oldId -> newProducts.stream()
+                        .noneMatch(np -> np.getProductId().equals(oldId)))
+                .collect(Collectors.toList());
+        
+        // Remove this seller from those products
+        for (String productId : removedProductIds) {
+            Optional<Product> productOpt = productRepository.findById(productId);
+            if (productOpt.isPresent()) {
+                Product product = productOpt.get();
+                if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+                    List<Product.SupplierInfo> updatedSuppliers = product.getSuppliers().stream()
+                            .filter(s -> !s.getSupplierId().equals(sellerId))
+                            .collect(Collectors.toList());
+                    
+                    // Recalculate priorities if needed
+                    if (updatedSuppliers.size() != product.getSuppliers().size()) {
+                        for (int i = 0; i < updatedSuppliers.size(); i++) {
+                            updatedSuppliers.get(i).setPriority(i + 1);
+                        }
+                    }
+                    
+                    product.setSuppliers(updatedSuppliers);
+                    product.setUpdatedAt(new Date());
+                    productRepository.save(product);
+                }
+            }
+        }
+    }
+
+    /**
+     * Removes a seller from all given products' supplier lists
+     */
+    private void removeSellerFromProducts(String sellerId, List<Seller.ProductInfo> productInfos) {
+        for (Seller.ProductInfo productInfo : productInfos) {
+            Optional<Product> productOpt = productRepository.findById(productInfo.getProductId());
+            if (productOpt.isPresent()) {
+                Product product = productOpt.get();
+                if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+                    List<Product.SupplierInfo> updatedSuppliers = product.getSuppliers().stream()
+                            .filter(s -> !s.getSupplierId().equals(sellerId))
+                            .collect(Collectors.toList());
+                    
+                    // Recalculate priorities
+                    for (int i = 0; i < updatedSuppliers.size(); i++) {
+                        updatedSuppliers.get(i).setPriority(i + 1);
+                    }
+                    
+                    product.setSuppliers(updatedSuppliers);
+                    product.setUpdatedAt(new Date());
+                    productRepository.save(product);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,129 @@
+package com.Invvo.service;
+
+
+import java.util.Date;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.dto.ProductResponseDTO;
+import com.Invvo.entity.Product;
+
+import com.Invvo.exception.JobPortalException;
+
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.utility.Utilities;
+
+@Service
+public class ProductServiceImpl implements ProductService {
+
+	@Autowired
+    private ProductRepository repository;
+	
+	
+
+    @Override
+    public ProductDTO addProduct(ProductDTO dto) throws JobPortalException {
+    	long sequence = Utilities.getNextSequence("product");
+        String productId = String.format("PRODUCT%05d", sequence);
+        
+        dto.setId(productId);
+        Date now = new Date();
+        dto.setCreatedAt(now);
+        dto.setUpdatedAt(now);
+        Product product = dto.toEntity();
+        
+        product = repository.save(product); 
+        return product.toDTO(); 
+    }
+
+    @Override
+    public List<ProductDTO> getProductsByBusiness(String businessId) {
+        return repository.findByBusinessId(businessId)
+                .stream()
+                .map(Product::toDTO) // ✅ Use toDTO() from Product entity
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public ProductDTO updateProduct(String id, ProductDTO dto) {
+        if (!repository.existsById(id)) {
+            throw new RuntimeException("Product not found");
+        }
+        Product updatedProduct = dto.toEntity();
+        updatedProduct.setId(id); // Ensure the ID remains the same
+        repository.save(updatedProduct);
+        return updatedProduct.toDTO(); // ✅ Convert updated entity to DTO
+    }
+
+    @Override
+    public void deleteProduct(String id) {
+    	repository.findById(id)
+        .orElseThrow(() -> new RuntimeException("Product not found"));
+          repository.deleteById(id);
+    }
+    
+    @Override
+    public List<ProductResponseDTO> getAllProductsResponse() {
+       // return repository.getAllProductsWithDetails();
+    	 List<ProductResponseDTO> products = repository.getAllProductsWithDetails();
+         
+         return products;
+    }
+  
+    @Override
+    public ProductDTO getProductById(String productId) throws JobPortalException {
+        Product product = repository.findById(productId)
+                .orElseThrow(() -> new JobPortalException("Product not found with ID: " + productId));
+        return product.toDTO();
+    }
+
+    @Override
+    public List<ProductResponseDTO> getProductsByBusinessResponse(String businessId) {
+        return repository.getProductsByBusinessWithDetails(businessId);
+    }
+    
+    @Override
+    public List<ProductDTO> getProductsNeedingReorder(String businessId) {
+        return repository.findByBusinessId(businessId).stream()
+                .filter(product -> product.getCurrentStock() <= product.getReorderPoint())
+                .map(Product::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<ProductDTO> getAllProductsNeedingReorder() {
+        return repository.findAll().stream()
+                .filter(product -> product.getCurrentStock() <= product.getReorderPoint())
+                .map(Product::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    private void checkStockLevelsAfterOperation(Product product) {
+        if (product.getCurrentStock() <= product.getReorderPoint()) {
+            System.out.println("Alert: Product " + product.getId() + 
+                             " needs reorder! Current stock: " + product.getCurrentStock() + 
+                             ", Reorder point: " + product.getReorderPoint());
+        }
+    }
+
+    @Scheduled(fixedRate = 3600000) // Runs every hour
+    public void checkAllProductsForReorder() {
+        List<Product> productsNeedingReorder = repository.findAll().stream()
+                .filter(product -> product.getCurrentStock() <= product.getReorderPoint())
+                .collect(Collectors.toList());
+        
+        if (!productsNeedingReorder.isEmpty()) {
+            System.out.println("Products needing reorder:");
+            productsNeedingReorder.forEach(product -> 
+                System.out.println("- " + product.getId() + 
+                                  " (Stock: " + product.getCurrentStock() + 
+                                  ", Reorder Point: " + product.getReorderPoint() + ")"));
+        }
+    }
+
+  
+}

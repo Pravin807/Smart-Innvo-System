@@ -1,0 +1,19 @@
+package com.Invvo.dto;
+
+import lombok.Builder;
+import lombok.Data;
+
+import java.util.Date;
+
+@Data
+@Builder
+public class SellerPaymentDTO {
+    private String id;
+    private String businessId;
+    private String sellerId;
+    private String stockRequestId;
+    private double amountPaid;
+    private String paymentStatus; // PENDING, COMPLETED
+    private Date paymentDate;
+    private Date updatedAt;
+}

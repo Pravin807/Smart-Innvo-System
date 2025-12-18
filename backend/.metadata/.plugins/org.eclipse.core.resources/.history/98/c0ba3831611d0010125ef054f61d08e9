@@ -1,0 +1,207 @@
+package com.Invvo.service;
+
+import java.sql.Date;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+
+import com.Invvo.dto.StockRequestDTO;
+import com.Invvo.entity.Product;
+import com.Invvo.entity.ProductDetails;
+import com.Invvo.entity.Seller;
+import com.Invvo.entity.Seller.ProductInfo;
+import com.Invvo.entity.StockRequest;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.ProductDetailsRepository;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.SellerRepository;
+import com.Invvo.repository.StockRequestRepository;
+import com.Invvo.utility.Utilities;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class StockRequestServiceImpl implements StockRequestService {
+    private final StockRequestRepository stockRequestRepository;
+    private final SellerRepository supplierRepository;
+    private final ProductRepository productRepository;
+    private final ProductDetailsRepository productDetailsRepository;
+    private final MailService mailService; // ✅ Inject your existing MailService
+
+    @Override
+    public StockRequestDTO createStockRequest(StockRequestDTO stockRequestDTO) throws JobPortalException {
+        Seller seller = supplierRepository.findById(stockRequestDTO.getSupplierId())
+                .orElseThrow(() -> new RuntimeException("Supplier not found"));
+
+        long sequence = Utilities.getNextSequence("stock_request");
+        String stockreqId = String.format("StockReq%05d", sequence);
+
+        StockRequest stockRequest = stockRequestDTO.toEntity();
+        stockRequest.setId(stockreqId);
+        stockRequest.setStatus("PENDING");
+        stockRequest.setCreatedAt(new Date(System.currentTimeMillis()));
+
+        // ✅ Enrich product names from ProductDetails and check if product exists in seller list
+        List<StockRequestDTO.ProductRequest> enrichedProducts = stockRequestDTO.getProducts().stream().map(req -> {
+            String productId = req.getProductId();
+
+            Optional<ProductInfo> sellerProductOpt = seller.getProducts().stream()
+                    .filter(p -> p.getProductId().equals(productId))
+                    .findFirst();
+
+            if (sellerProductOpt.isEmpty()) {
+                throw new RuntimeException("Product with ID " + productId + " is not available from this seller");
+            }
+
+            double sellerPrice = sellerProductOpt.get().getPrice();
+
+            Product product = productRepository.findById(productId)
+                    .orElseThrow(() -> new RuntimeException("Product not found with ID: " + productId));
+
+            ProductDetails details = productDetailsRepository.findById(product.getProductDetailId())
+                    .orElseThrow(() -> new RuntimeException("ProductDetails not found for ID: " + product.getProductDetailId()));
+
+            return StockRequestDTO.ProductRequest.builder()
+                    .productId(productId)
+                    .productName(details.getName())
+                    .quantity(req.getQuantity())
+                    .pricePerUnit(sellerPrice)
+                    .build();
+        }).collect(Collectors.toList());
+
+        stockRequest.setProducts(enrichedProducts);
+
+        double totalAmount = enrichedProducts.stream()
+                .mapToDouble(p -> p.getQuantity() * p.getPricePerUnit())
+                .sum();
+        stockRequest.setBillAmount(totalAmount);
+
+        stockRequestRepository.save(stockRequest);
+
+        // ✅ Send Email to Supplier
+        try {
+            String toEmail = seller.getEmail(); // Make sure seller email is present
+            String subject = "New Stock Request: " + stockreqId;
+            StringBuilder body = new StringBuilder();
+            body.append("Dear ").append(seller.getName()).append(",\n\n")
+                .append("You have received a new stock request from Business ID: ").append(stockRequestDTO.getBusinessId()).append("\n\n")
+                .append("Products Requested:\n");
+
+            for (StockRequestDTO.ProductRequest pr : enrichedProducts) {
+                body.append("- ").append(pr.getProductName())
+                    .append(" (Qty: ").append(pr.getQuantity())
+                    .append(", Rate: ₹").append(pr.getPricePerUnit()).append(")\n");
+            }
+
+            body.append("\nTotal Amount: ₹").append(totalAmount).append("\n")
+                .append("Request ID: ").append(stockreqId).append("\n\n")
+                .append("Please deliver the requested items promptly.\n\nThank you.");
+
+            mailService.sendEmail(toEmail, subject, body.toString());
+            System.out.println("✅ Email sent to supplier: " + toEmail);
+        } catch (Exception e) {
+            System.out.println("❌ Failed to send email: " + e.getMessage());
+        }
+
+        return stockRequest.toDTO();
+    }
+
+    @Override
+    public List<StockRequestDTO> getStockRequestsByBusinessId(String businessId) {
+        return stockRequestRepository.findByBusinessId(businessId)
+                .stream()
+                .map(StockRequest::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public StockRequestDTO updateStockRequestStatus(String requestId, String status) {
+        StockRequest stockRequest = stockRequestRepository.findById(requestId)
+                .orElseThrow(() -> new RuntimeException("Stock request not found"));
+
+        stockRequest.setStatus(status);
+        Date currentDate = new Date(System.currentTimeMillis());
+
+        if (status.equalsIgnoreCase("APPROVED")) stockRequest.setApprovedAt(currentDate);
+        if (status.equalsIgnoreCase("DISPATCHED")) stockRequest.setDispatchedAt(currentDate);
+        if (status.equalsIgnoreCase("DELIVERED")) stockRequest.setReceivedAt(currentDate);
+
+        if (status.equalsIgnoreCase("APPROVED")) {
+            if (stockRequest.getReceivedAt() == null) {
+                stockRequest.setReceivedAt(currentDate);
+            }
+
+            if ("APPROVED".equalsIgnoreCase(stockRequest.getStatus()) && stockRequest.getApprovedAt() != null) {
+                throw new RuntimeException("StockRequest already approved. Cannot approve again.");
+            }
+
+            List<StockRequestDTO.ProductRequest> validProducts = new ArrayList<>();
+            double updatedBillAmount = 0;
+
+            Seller seller = supplierRepository.findById(stockRequest.getSupplierId())
+                    .orElseThrow(() -> new RuntimeException("Seller not found"));
+
+            for (StockRequestDTO.ProductRequest productReq : stockRequest.getProducts()) {
+                String productId = productReq.getProductId();
+                Optional<Product> optionalProduct = productRepository.findById(productId);
+
+                if (optionalProduct.isEmpty()) {
+                    System.out.println("⚠️ Product ID not found: " + productId + " – Skipping...");
+                    continue;
+                }
+
+                Product product = optionalProduct.get();
+
+                product.setCurrentStock(product.getCurrentStock() + productReq.getQuantity());
+
+                if (stockRequest.getCreatedAt() != null) {
+                    long leadTimeMillis = stockRequest.getReceivedAt().getTime() - stockRequest.getCreatedAt().getTime();
+                    int leadTimeDays = (int) TimeUnit.DAYS.convert(leadTimeMillis, TimeUnit.MILLISECONDS);
+                    product.setLeadTime(leadTimeDays);
+                }
+
+                Optional<ProductInfo> sellerProduct = seller.getProducts().stream()
+                        .filter(sp -> sp.getProductId().equals(productId))
+                        .findFirst();
+
+                double finalSellerPrice = sellerProduct.map(ProductInfo::getPrice).orElse(0.0);
+
+                if (sellerProduct.isPresent()) {
+                    System.out.println("✅ Setting COGS for " + productId + " to " + finalSellerPrice);
+                    product.setCogs(finalSellerPrice);
+                } else {
+                    System.out.println("⚠️ Seller price not found for product: " + productId);
+                }
+
+                product.setUpdatedAt(currentDate);
+                productRepository.save(product);
+
+                StockRequestDTO.ProductRequest updatedProduct = StockRequestDTO.ProductRequest.builder()
+                        .productId(productId)
+                        .productName(productReq.getProductName())
+                        .quantity(productReq.getQuantity())
+                        .pricePerUnit(finalSellerPrice)
+                        .build();
+
+                validProducts.add(updatedProduct);
+                updatedBillAmount += updatedProduct.getQuantity() * updatedProduct.getPricePerUnit();
+            }
+
+            if (validProducts.isEmpty()) {
+                throw new RuntimeException("No valid product found for update. Stock not approved.");
+            }
+
+            stockRequest.setProducts(validProducts);
+            stockRequest.setBillAmount(updatedBillAmount);
+        }
+
+        stockRequestRepository.save(stockRequest);
+        return stockRequest.toDTO();
+    }
+}

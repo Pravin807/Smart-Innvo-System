@@ -1,0 +1,21 @@
+package com.Invvo.service;
+
+import java.util.List;
+
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.dto.ProductResponseDTO;
+import com.Invvo.entity.Product.SupplierInfo;
+import com.Invvo.exception.JobPortalException;
+
+public interface ProductService {
+	    public ProductDTO addProduct(ProductDTO dto) throws JobPortalException;
+	    List<ProductDTO> getProductsByBusiness(String businessId);
+	    ProductDTO updateProduct(String id, ProductDTO dto);
+	    void deleteProduct(String id);
+		List<ProductResponseDTO> getAllProductsResponse();
+		public ProductDTO getProductById(String productId) throws JobPortalException;
+		List<ProductResponseDTO> getProductsByBusinessResponse(String businessId);	
+		 void updateProductSupplierInfo(String productId, SupplierInfo supplierInfo);
+		    List<ProductDTO> getProductsNeedingReorder(String businessId);
+		    List<ProductDTO> getAllProductsNeedingReorder();
+}

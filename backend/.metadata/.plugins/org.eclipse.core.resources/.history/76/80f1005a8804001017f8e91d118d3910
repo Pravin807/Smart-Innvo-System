@@ -1,0 +1,10 @@
+package com.Invvo.service;
+
+import com.Invvo.dto.BusinessProfileDTO;
+import com.Invvo.exception.JobPortalException;
+
+public interface BusinessProfileService {
+    public String createBusinessProfile() throws JobPortalException;
+    public BusinessProfileDTO getBusinessProfile(String id) throws JobPortalException;
+    public BusinessProfileDTO updateBusinessProfile(BusinessProfileDTO dto) throws JobPortalException;
+}  

@@ -1,0 +1,68 @@
+package com.Invvo.api;
+
+import com.Invvo.dto.SellerDTO;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.service.SellerService;
+
+import lombok.RequiredArgsConstructor;
+
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.List;
+
+@RestController
+@RequestMapping("/api/sellers")
+@RequiredArgsConstructor
+public class SellerAPI{
+
+    private final SellerService sellerService;
+
+    @PostMapping
+    public ResponseEntity<SellerDTO> createSeller(@RequestBody SellerDTO sellerDTO) throws JobPortalException {
+        SellerDTO createdSeller = sellerService.createSeller(sellerDTO);
+        return ResponseEntity.status(HttpStatus.CREATED).body(createdSeller);
+    }
+
+    @PutMapping("/{sellerId}")
+    public ResponseEntity<SellerDTO> updateSeller(
+            @PathVariable String sellerId,
+            @RequestBody SellerDTO sellerDTO) {
+        SellerDTO updatedSeller = sellerService.updateSeller(sellerId, sellerDTO);
+        return ResponseEntity.ok(updatedSeller);
+    }
+
+    @DeleteMapping("/{sellerId}")
+    public ResponseEntity<Void> deleteSeller(@PathVariable String sellerId) {
+        sellerService.deleteSeller(sellerId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/business/{businessId}")
+    public ResponseEntity<List<SellerDTO>> getSellersByBusinessId(@PathVariable String businessId) {
+        List<SellerDTO> sellers = sellerService.getAllSellers(businessId);
+        return ResponseEntity.ok(sellers);
+    }
+
+    @GetMapping("/{sellerId}")
+    public ResponseEntity<SellerDTO> getSellerById(@PathVariable String sellerId) {
+        SellerDTO seller = sellerService.getSellerById(sellerId);
+        return ResponseEntity.ok(seller);
+    }
+    
+    @PostMapping("/upload-products/{sellerId}")
+    public ResponseEntity<SellerDTO> uploadProductsToSeller(
+            @PathVariable String sellerId,
+            @RequestParam("file") MultipartFile file) {
+        try {
+            SellerDTO updatedSeller = sellerService.addProductsFromExcel(sellerId, file);
+            return ResponseEntity.ok(updatedSeller);
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
+        }
+    }
+
+}

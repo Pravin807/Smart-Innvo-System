@@ -1,0 +1,118 @@
+package com.Invvo.api;
+
+import com.Invvo.dto.ProductWithDetailsDTO;
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.dto.ProductDetailsDTO;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.service.ProductService;
+import com.Invvo.service.ProductDetailsService;
+
+import java.util.Date;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/product-management")
+@CrossOrigin  
+public class ProductManagementApi {
+
+    @Autowired
+    private ProductService productService;
+
+    @Autowired
+    private ProductDetailsService productDetailsService;
+
+    @PostMapping("/add")
+    public ResponseEntity<ProductWithDetailsDTO> addProductWithDetails(@RequestBody ProductWithDetailsDTO dto) throws JobPortalException {
+        // Step 1: Add ProductDetails first
+        ProductDetailsDTO savedProductDetails = productDetailsService.addProductDetails(dto.getProductDetails());
+
+        // Step 2: Set productDetailId in ProductDTO and add Product
+        ProductDTO productDTO = dto.getProduct();
+        productDTO.setProductDetailId(savedProductDetails.getId());
+        ProductDTO savedProduct = productService.addProduct(productDTO);
+
+        // Step 3: Return both saved details
+        return ResponseEntity.ok(new ProductWithDetailsDTO(savedProduct, savedProductDetails));
+    }
+    
+    @PutMapping("/update/{productId}")
+    public ResponseEntity<ProductWithDetailsDTO> updateProductWithDetails(
+            @PathVariable String productId, 
+            @RequestBody ProductWithDetailsDTO dto) throws JobPortalException {
+
+        // Step 1: Fetch existing Product
+        ProductDTO existingProduct = productService.getProductById(productId);
+        if (existingProduct == null) {
+            throw new JobPortalException("Product not found");
+        }
+
+        // Step 2: Fetch existing ProductDetails
+        ProductDetailsDTO existingProductDetails = productDetailsService.getProductDetailsById(existingProduct.getProductDetailId());
+
+        // Step 3: Merge Updates for ProductDetails
+        ProductDetailsDTO updatedProductDetails = dto.getProductDetails();
+        if (updatedProductDetails != null) {
+            updatedProductDetails.setId(existingProductDetails.getId());
+            updatedProductDetails.setName(updatedProductDetails.getName() != null ? updatedProductDetails.getName() : existingProductDetails.getName());
+            updatedProductDetails.setCategory(updatedProductDetails.getCategory() != null ? updatedProductDetails.getCategory() : existingProductDetails.getCategory());
+            updatedProductDetails.setDescription(updatedProductDetails.getDescription() != null ? updatedProductDetails.getDescription() : existingProductDetails.getDescription());
+            updatedProductDetails.setPrice(updatedProductDetails.getPrice() != 0 ? updatedProductDetails.getPrice() : existingProductDetails.getPrice());
+            updatedProductDetails.setUpdatedAt(updatedProductDetails.getUpdatedAt() != null ? updatedProductDetails.getUpdatedAt() : existingProductDetails.getUpdatedAt());
+
+            productDetailsService.updateProductDetails(existingProductDetails.getId(), updatedProductDetails);
+        } else {
+            updatedProductDetails = existingProductDetails; // Keep old values
+        }
+
+
+        // Step 4: Merge Updates for Product
+        ProductDTO updatedProduct = dto.getProduct();
+        if (updatedProduct != null) {
+            updatedProduct.setId(existingProduct.getId());
+            updatedProduct.setProductDetailId(existingProduct.getProductDetailId()); // Keep the same ProductDetail ID
+            updatedProduct.setBusinessId(updatedProduct.getBusinessId() != null ? updatedProduct.getBusinessId() : existingProduct.getBusinessId());
+            updatedProduct.setSupplierId(updatedProduct.getSupplierId() != null ? updatedProduct.getSupplierId() : existingProduct.getSupplierId());
+            updatedProduct.setCurrentStock(updatedProduct.getCurrentStock() != 0 ? updatedProduct.getCurrentStock() : existingProduct.getCurrentStock());
+            updatedProduct.setReorderPoint(updatedProduct.getReorderPoint() != 0 ? updatedProduct.getReorderPoint() : existingProduct.getReorderPoint());
+            updatedProduct.setSafetyStock(updatedProduct.getSafetyStock() != 0 ? updatedProduct.getSafetyStock() : existingProduct.getSafetyStock());
+            updatedProduct.setLeadTime(updatedProduct.getLeadTime() != 0 ? updatedProduct.getLeadTime() : existingProduct.getLeadTime());
+            updatedProduct.setLastReorderDate(updatedProduct.getLastReorderDate() != null ? updatedProduct.getLastReorderDate() : existingProduct.getLastReorderDate());
+            updatedProduct.setCogs(updatedProduct.getCogs() != 0 ? updatedProduct.getCogs() : existingProduct.getCogs());
+            updatedProduct.setAvgDailySales(updatedProduct.getAvgDailySales() != 0 ? updatedProduct.getAvgDailySales() : existingProduct.getAvgDailySales());
+            updatedProduct.setUpdatedAt(updatedProduct.getUpdatedAt() != null ? updatedProduct.getUpdatedAt() : existingProduct.getUpdatedAt());
+
+            productService.updateProduct(productId,updatedProduct);
+        } else {
+            updatedProduct = existingProduct; // Keep old values
+        }
+
+        return ResponseEntity.ok(new ProductWithDetailsDTO(updatedProduct, updatedProductDetails));
+    }
+
+
+
+    // Delete Product with Details
+    @DeleteMapping("/delete/{productId}")
+    public ResponseEntity<String> deleteProductWithDetails(@PathVariable String productId) throws JobPortalException {
+        // Fetch Product
+        ProductDTO product = productService.getProductById(productId);
+        if (product == null) {
+            throw new JobPortalException("Product not found");
+        }
+        else if (product.getProductDetailId() == null) {
+            productService.deleteProduct(productId);
+            return ResponseEntity.ok("Product is Deleted ,Its Details is Missing...");
+        }
+   
+        // Delete ProductDetails
+        productDetailsService.deleteProductDetails(product.getProductDetailId());
+
+        // Delete Product
+        productService.deleteProduct(productId);
+
+        return ResponseEntity.ok("Product and associated details deleted successfully");
+    }
+}

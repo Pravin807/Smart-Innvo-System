@@ -1,0 +1,102 @@
+package com.Invvo.service;
+
+import com.Invvo.dto.SellerDTO;
+import com.Invvo.entity.Seller;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.SellerRepository;
+import com.Invvo.utility.ExcelHelper;
+import com.Invvo.utility.Utilities;
+
+import lombok.RequiredArgsConstructor;
+
+
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.util.Date;
+import java.util.List;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+public class SellerServiceImpl implements SellerService {
+
+    private final SellerRepository sellerRepository;
+
+    @Override
+    public SellerDTO createSeller(SellerDTO sellerDTO) throws JobPortalException {
+        Seller seller = sellerDTO.toEntity();
+        
+        Date now = new Date();
+        long sequence = Utilities.getNextSequence("seller");
+        String sellerId = String.format("Supplier%05d", sequence);
+       
+        seller.setId(sellerId);
+       
+        seller.setCreatedAt(seller.getCreatedAt() != null ? seller.getCreatedAt() : now);
+        seller.setUpdatedAt(seller.getUpdatedAt() != null ? seller.getUpdatedAt() : now);
+        seller.setGstNo(sellerDTO.getGstNo());
+        seller = sellerRepository.save(seller);
+        return SellerDTO.fromEntity(seller);
+    }
+
+    @Override
+    public SellerDTO updateSeller(String sellerId, SellerDTO sellerDTO) {
+        Seller existingSeller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found"));
+
+        existingSeller.setName(sellerDTO.getName());
+        existingSeller.setContact(sellerDTO.getContact());
+        existingSeller.setEmail(sellerDTO.getEmail());
+        existingSeller.setProducts(sellerDTO.getProducts().stream()
+                .map(p -> new Seller.ProductInfo(p.getProductId(), p.getProductName(), p.getPrice()))
+                .collect(Collectors.toList()));
+        existingSeller.setUpdatedAt(new Date());
+
+        existingSeller = sellerRepository.save(existingSeller);
+        return SellerDTO.fromEntity(existingSeller);
+    }
+
+    @Override
+    public void deleteSeller(String sellerId) {
+        if (!sellerRepository.existsById(sellerId)) {
+            throw new RuntimeException("Seller not found");
+        }
+        sellerRepository.deleteById(sellerId);
+    }
+
+    @Override
+    public List<SellerDTO> getAllSellers(String businessId) {
+        return sellerRepository.findByBusinessId(businessId).stream()
+                .map(SellerDTO::fromEntity)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public SellerDTO getSellerById(String sellerId) {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found"));
+        return SellerDTO.fromEntity(seller);
+    }
+    
+    @Override
+    public SellerDTO addProductsFromExcel(String sellerId, MultipartFile file) throws Exception {
+        Seller seller = sellerRepository.findById(sellerId)
+                .orElseThrow(() -> new RuntimeException("Seller not found"));
+
+        List<Seller.ProductInfo> newProducts = ExcelHelper.parseProductExcel(file);
+        List<Seller.ProductInfo> existing = seller.getProducts();
+        if (existing != null) {
+            existing.addAll(newProducts);
+        } else {
+            existing = newProducts;
+        }
+        seller.setProducts(existing);
+        seller.setUpdatedAt(new Date());
+        seller = sellerRepository.save(seller);
+
+        return SellerDTO.fromEntity(seller);
+    }
+
+}

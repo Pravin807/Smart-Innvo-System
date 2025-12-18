@@ -1,0 +1,31 @@
+package com.Invvo.dto;
+
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import com.Invvo.entity.ProductDetails;
+
+import java.util.Date;
+
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class ProductDetailsDTO {
+    private String id;
+    private String name;
+    private String category;
+    private String description;
+    private double price;
+    private Date createdAt;
+    private Date updatedAt;
+
+    public ProductDetails toEntity() {
+        return new ProductDetails(this.id, this.name, this.category, this.description, this.price, this.createdAt, this.updatedAt);
+    }
+    
+   
+  
+  
+
+      
+}

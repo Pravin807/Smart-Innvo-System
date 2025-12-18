@@ -1,0 +1,73 @@
+package com.Invvo.service;
+
+//src/main/java/com/Invvo/service/ProductSupplierSyncService.java
+
+@Service
+@RequiredArgsConstructor
+public class ProductSupplierSyncService {
+ private final ProductService productService;
+ private final SellerService sellerService;
+
+ // Sync when adding supplier to product
+ public void addSupplierToProductAndSync(String productId, String supplierId, Double purchasePrice) throws JobPortalException {
+     // 1. First add to product (using existing method)
+     productService.addSupplierToProduct(productId, supplierId);
+     
+     // 2. Then add to seller's product list
+     addProductToSeller(supplierId, productId, purchasePrice);
+ }
+
+ // Helper method (similar to what exists in SellerServiceImpl)
+ private void addProductToSeller(String sellerId, String productId, Double price) {
+     try {
+         SellerDTO sellerDTO = sellerService.getSellerById(sellerId);
+         
+         List<SellerDTO.ProductInfo> products = sellerDTO.getProducts() != null ? 
+             new ArrayList<>(sellerDTO.getProducts()) : new ArrayList<>();
+         
+         // Check if product already exists
+         boolean exists = products.stream()
+             .anyMatch(p -> p.getProductId().equals(productId));
+         
+         if (!exists) {
+             products.add(new SellerDTO.ProductInfo(
+                 productId, 
+                 "Product Name", // Can be enhanced later
+                 price != null ? price : 0.0
+             ));
+             
+             sellerDTO.setProducts(products);
+             sellerService.updateSeller(sellerId, sellerDTO);
+         }
+     } catch (Exception e) {
+         throw new RuntimeException("Failed to add product to seller: " + e.getMessage());
+     }
+ }
+
+ // Sync when removing relationship
+ public void removeSupplierFromProductAndSync(String productId, String supplierId) {
+     // 1. First remove from product
+     productService.removeSupplierFromProduct(productId, supplierId);
+     
+     // 2. Then remove from seller
+     removeProductFromSeller(supplierId, productId);
+ }
+
+ private void removeProductFromSeller(String sellerId, String productId) {
+     try {
+         SellerDTO sellerDTO = sellerService.getSellerById(sellerId);
+         
+         if (sellerDTO.getProducts() != null) {
+             List<SellerDTO.ProductInfo> updatedProducts = sellerDTO.getProducts()
+                 .stream()
+                 .filter(p -> !p.getProductId().equals(productId))
+                 .collect(Collectors.toList());
+             
+             sellerDTO.setProducts(updatedProducts);
+             sellerService.updateSeller(sellerId, sellerDTO);
+         }
+     } catch (Exception e) {
+         throw new RuntimeException("Failed to remove product from seller: " + e.getMessage());
+     }
+ }
+}

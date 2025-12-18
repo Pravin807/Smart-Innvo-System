@@ -1,0 +1,182 @@
+package com.Invvo.service;
+
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.entity.Product;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.SellerRepository;
+import com.Invvo.utility.Utilities;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+
+@Service
+@RequiredArgsConstructor
+public class ProductServiceImpl implements ProductService {
+
+    private final ProductRepository productRepository;
+    private final SellerRepository sellerRepository;
+
+    @Override
+    @Transactional
+    public ProductDTO createProduct(ProductDTO productDTO) throws JobPortalException {
+        Product product = productDTO.toEntity();
+        
+        Date now = new Date();
+        product.setCreatedAt(now);
+        product.setUpdatedAt(now);
+        
+        // Set initial COGS if there are suppliers
+        if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+            product.getSuppliers().stream()
+                    .filter(s -> s.getPriority() == 1)
+                    .findFirst()
+                    .ifPresent(primarySupplier -> {
+                        product.setCogs(primarySupplier.getPurchasePrice());
+                    });
+        }
+        
+        product = productRepository.save(product);
+        
+        // Sync this product with its suppliers
+        syncProductWithSellers(product);
+        
+        return product.toDTO();
+    }
+
+    @Override
+    @Transactional
+    public ProductDTO updateProduct(String productId, ProductDTO productDTO) {
+        Product existingProduct = productRepository.findById(productId)
+                .orElseThrow(() -> new RuntimeException("Product not found"));
+        
+        // Get current suppliers before update
+        List<Product.SupplierInfo> currentSuppliers = existingProduct.getSuppliers();
+        
+        // Update product information
+        existingProduct.setProductDetailId(productDTO.getProductDetailId());
+        existingProduct.setCurrentStock(productDTO.getCurrentStock());
+        existingProduct.setReorderPoint(productDTO.getReorderPoint());
+        existingProduct.setSafetyStock(productDTO.getSafetyStock());
+        existingProduct.setLeadTime(productDTO.getLeadTime());
+        existingProduct.setAvgDailySales(productDTO.getAvgDailySales());
+        existingProduct.setSuppliers(productDTO.getSuppliers());
+        existingProduct.setUpdatedAt(new Date());
+        
+        // Update COGS if primary supplier changed
+        Optional<Product.SupplierInfo> newPrimarySupplier = existingProduct.getSuppliers().stream()
+                .filter(s -> s.getPriority() == 1)
+                .findFirst();
+        
+        if (newPrimarySupplier.isPresent()) {
+            existingProduct.setCogs(newPrimarySupplier.get().getPurchasePrice());
+        }
+        
+        existingProduct = productRepository.save(existingProduct);
+        
+        // Sync with sellers
+        syncProductWithSellers(existingProduct, currentSuppliers);
+        
+        return existingProduct.toDTO();
+    }
+
+    // ... other product service methods ...
+
+    /**
+     * Synchronizes product with its sellers
+     */
+    private void syncProductWithSellers(Product product) {
+        syncProductWithSellers(product, null);
+    }
+
+    private void syncProductWithSellers(Product product, List<Product.SupplierInfo> previousSuppliers) {
+        // Get all seller IDs involved (both old and new)
+        Set<String> allSellerIds = new HashSet<>();
+        
+        if (previousSuppliers != null) {
+            previousSuppliers.forEach(s -> allSellerIds.add(s.getSupplierId()));
+        }
+        if (product.getSuppliers() != null) {
+            product.getSuppliers().forEach(s -> allSellerIds.add(s.getSupplierId()));
+        }
+        
+        // Process each seller
+        for (String sellerId : allSellerIds) {
+            Optional<Seller> sellerOpt = sellerRepository.findById(sellerId);
+            if (sellerOpt.isEmpty()) continue;
+            
+            Seller seller = sellerOpt.get();
+            boolean wasInPrevious = previousSuppliers != null && 
+                    previousSuppliers.stream().anyMatch(s -> s.getSupplierId().equals(sellerId));
+            boolean isInCurrent = product.getSuppliers() != null && 
+                    product.getSuppliers().stream().anyMatch(s -> s.getSupplierId().equals(sellerId));
+            
+            if (isInCurrent) {
+                // Seller is in current list - add/update product info
+                Product.SupplierInfo productSupplierInfo = product.getSuppliers().stream()
+                        .filter(s -> s.getSupplierId().equals(sellerId))
+                        .findFirst()
+                        .orElse(null);
+                
+                if (productSupplierInfo != null) {
+                    updateSellerWithProductInfo(seller, product, productSupplierInfo);
+                }
+            } else if (wasInPrevious) {
+                // Seller was removed - remove product info
+                removeProductFromSeller(seller, product.getId());
+            }
+            
+            sellerRepository.save(seller);
+        }
+    }
+
+    /**
+     * Updates a seller with product information
+     */
+    private void updateSellerWithProductInfo(Seller seller, Product product, Product.SupplierInfo supplierInfo) {
+        if (seller.getProducts() == null) {
+            seller.setProducts(new ArrayList<>());
+        }
+        
+        // Find existing product info if it exists
+        Seller.ProductInfo existingProductInfo = seller.getProducts().stream()
+                .filter(p -> p.getProductId().equals(product.getId()))
+                .findFirst()
+                .orElse(null);
+        
+        if (existingProductInfo != null) {
+            // Update existing product info
+            existingProductInfo.setPrice(supplierInfo.getPurchasePrice());
+            existingProductInfo.setProductName(product.getProductDetailId()); // Or actual name if available
+        } else {
+            // Add new product info
+            Seller.ProductInfo newProductInfo = new Seller.ProductInfo(
+                    product.getId(),
+                    product.getProductDetailId(), // Or actual name if available
+                    supplierInfo.getPurchasePrice()
+            );
+            seller.getProducts().add(newProductInfo);
+        }
+        
+        seller.setUpdatedAt(new Date());
+    }
+
+    /**
+     * Removes a product from a seller's product list
+     */
+    private void removeProductFromSeller(Seller seller, String productId) {
+        if (seller.getProducts() == null) return;
+        
+        seller.setProducts(
+                seller.getProducts().stream()
+                        .filter(p -> !p.getProductId().equals(productId))
+                        .collect(Collectors.toList())
+        );
+        
+        seller.setUpdatedAt(new Date());
+    }
+}

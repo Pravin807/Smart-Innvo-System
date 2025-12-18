@@ -1,0 +1,198 @@
+package com.Invvo.service;
+
+import java.util.Date;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.Invvo.dto.SaleDTO;
+
+import com.Invvo.entity.Product;
+import com.Invvo.entity.ProductDetails;
+import com.Invvo.entity.Sale;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.BusinessProfileRepository;
+import com.Invvo.repository.ProductDetailsRepository;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.SaleRepository;
+import com.Invvo.utility.Utilities;
+
+@Service
+public class SaleServiceImpl implements SaleService {
+
+    @Autowired
+    private SaleRepository saleRepository;
+
+    @Autowired
+    private ProductRepository productRepository;
+
+    @Autowired
+    private BusinessProfileRepository businessProfileRepository;
+
+    @Autowired
+    private ProductDetailsRepository productDetailsRepository;
+
+    @Override
+    public SaleDTO addSale(SaleDTO saleDTO) throws JobPortalException {
+        businessProfileRepository.findById(saleDTO.getBusinessId())
+                .orElseThrow(() -> new JobPortalException("Business not found"));
+
+        double totalRevenue = 0, totalCost = 0;
+
+        for (SaleDTO.ProductSaleInfo productSale : saleDTO.getProducts()) {
+           
+            
+           
+            
+            Product product = productRepository.findByIdAndBusinessId(productSale.getProductId(), saleDTO.getBusinessId())
+                    .orElseThrow(() -> new RuntimeException("Product not found for this business"));
+
+
+            if (product.getCurrentStock() < productSale.getQuantitySold()) {
+                throw new JobPortalException("Not enough stock for product: " + product.getId());
+            }
+
+            ProductDetails productDetails = productDetailsRepository.findById(product.getProductDetailId())
+                    .orElseThrow(() -> new JobPortalException("Product details not found"));
+            
+            double sellingPrice = productDetails.getPrice();
+            double purchasePrice = product.getCogs();
+            if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+                purchasePrice = product.getSuppliers().stream()
+                        .mapToDouble(Product.SupplierInfo::getPurchasePrice)
+                        .min()
+                        .orElse(purchasePrice);
+            }
+            productSale.setSellingPrice(sellingPrice);
+            productSale.setPurchasePrice(purchasePrice);
+            double revenue = productSale.getQuantitySold() * sellingPrice;
+            double cost = productSale.getQuantitySold() * purchasePrice;
+            totalRevenue += revenue;
+            totalCost += cost;
+
+            product.setCurrentStock(product.getCurrentStock() - productSale.getQuantitySold());
+            productRepository.save(product);
+        }
+
+        double profitLoss = totalRevenue - totalCost;
+
+        long sequence = Utilities.getNextSequence("sale");
+        String saleId = String.format("SALE%09d", sequence);
+        saleDTO.setId(saleId);
+
+        Sale sale = Sale.builder()
+                .id(saleId)
+                .businessId(saleDTO.getBusinessId())
+                .products(saleDTO.getProducts())
+                .totalRevenue(totalRevenue)
+                .totalCost(totalCost)
+                .profitLoss(profitLoss)
+                .saleDate(new Date())
+                .paymentStatus(saleDTO.getPaymentStatus())
+                .customerInfo(saleDTO.getCustomerInfo())
+                .createdAt(new Date())
+                .updatedAt(new Date())
+                .build();
+
+        saleRepository.save(sale);
+        return sale.toDTO();
+    }
+
+    @Override
+    public void cancelSale(String saleId) throws JobPortalException {
+        Sale sale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+
+        // Restore stock for all products in the sale
+        for (SaleDTO.ProductSaleInfo productSale : sale.getProducts()) {
+            Product product = productRepository.findById(productSale.getProductId())
+                    .orElseThrow(() -> new JobPortalException("Product not found for ID: " + productSale.getProductId()));
+
+            product.setCurrentStock(product.getCurrentStock() + productSale.getQuantitySold());
+            productRepository.save(product);
+        }
+
+        saleRepository.deleteById(saleId);
+    }
+
+    @Override
+    public SaleDTO modifySale(String saleId, SaleDTO updatedSaleDTO) throws JobPortalException {
+        Sale existingSale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+
+        businessProfileRepository.findById(updatedSaleDTO.getBusinessId())
+                .orElseThrow(() -> new JobPortalException("Business not found"));
+
+        // Restore previous stock before modifying sale
+        for (SaleDTO.ProductSaleInfo oldProductSale : existingSale.getProducts()) {
+            Product oldProduct = productRepository.findById(oldProductSale.getProductId())
+                    .orElseThrow(() -> new JobPortalException("Product not found: " + oldProductSale.getProductId()));
+            oldProduct.setCurrentStock(oldProduct.getCurrentStock() + oldProductSale.getQuantitySold());
+            productRepository.save(oldProduct);
+        }
+
+        double totalRevenue = 0, totalCost = 0;
+
+        for (SaleDTO.ProductSaleInfo newProductSale : updatedSaleDTO.getProducts()) {
+            Product product = productRepository.findById(newProductSale.getProductId())
+                    .orElseThrow(() -> new JobPortalException("Product not found: " + newProductSale.getProductId()));
+
+            if (product.getCurrentStock() < newProductSale.getQuantitySold()) {
+                throw new JobPortalException("Not enough stock for product: " + newProductSale.getProductId());
+            }
+
+            ProductDetails productDetails = productDetailsRepository.findById(product.getProductDetailId())
+                    .orElseThrow(() -> new JobPortalException("Product details not found"));
+
+            double sellingPrice = productDetails.getPrice();
+            double purchasePrice = product.getCogs();
+            productSale.setSellingPrice(sellingPrice);
+            productSale.setPurchasePrice(purchasePrice);
+            if (product.getSuppliers() != null && !product.getSuppliers().isEmpty()) {
+                purchasePrice = product.getSuppliers().stream()
+                        .mapToDouble(Product.SupplierInfo::getPurchasePrice)
+                        .min()
+                        .orElse(purchasePrice);
+            }
+
+            double revenue = newProductSale.getQuantitySold() * sellingPrice;
+            double cost = newProductSale.getQuantitySold() * purchasePrice;
+            totalRevenue += revenue;
+            totalCost += cost;
+
+            product.setCurrentStock(product.getCurrentStock() - newProductSale.getQuantitySold());
+            productRepository.save(product);
+        }
+
+        double profitLoss = totalRevenue - totalCost;
+
+        existingSale.setProducts(updatedSaleDTO.getProducts());
+        existingSale.setTotalRevenue(totalRevenue);
+        existingSale.setTotalCost(totalCost);
+        existingSale.setProfitLoss(profitLoss);
+        existingSale.setSaleDate(updatedSaleDTO.getSaleDate());
+        existingSale.setPaymentStatus(updatedSaleDTO.getPaymentStatus());
+        existingSale.setCustomerInfo(updatedSaleDTO.getCustomerInfo());
+        existingSale.setUpdatedAt(new Date());
+
+        saleRepository.save(existingSale);
+        return existingSale.toDTO();
+    }
+
+    @Override
+    public List<SaleDTO> getAllSales() {
+        return saleRepository.findAll()
+                .stream()
+                .map(Sale::toDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public SaleDTO getSaleById(String saleId) throws JobPortalException {
+        Sale sale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found with ID: " + saleId));
+        return sale.toDTO();
+    }
+}

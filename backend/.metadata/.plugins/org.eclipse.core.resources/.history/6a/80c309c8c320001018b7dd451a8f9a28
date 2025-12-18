@@ -1,0 +1,151 @@
+package com.Invvo.api;
+
+import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import com.Invvo.dto.SaleDTO;
+import com.Invvo.entity.Sale;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.SaleRepository;
+import com.Invvo.service.SaleService;
+
+@RestController
+@RequestMapping("/sales")
+@CrossOrigin
+public class SaleApi {
+
+    @Autowired
+    private SaleService saleService;
+    
+    private SaleRepository saleRepository;
+
+    @PostMapping
+    public ResponseEntity<?> createSale(@RequestBody SaleDTO dto) {
+        try {
+            SaleDTO createdSale = saleService.addSale(dto);
+            return ResponseEntity.status(HttpStatus.CREATED).body(createdSale);
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error creating sale: " + e.getMessage()
+            );
+        }
+    }
+
+    @PostMapping("/import")
+    public ResponseEntity<?> importSales(@RequestBody List<SaleDTO> sales) {
+        try {
+            saleService.importSalesFromExcel(sales);
+            return ResponseEntity.ok("Sales imported successfully");
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error importing sales: " + e.getMessage()
+            );
+        }
+    }
+
+    @DeleteMapping("/{saleId}")
+    public ResponseEntity<?> cancelSale(@PathVariable String saleId) {
+        try {
+            saleService.cancelSale(saleId);
+            return ResponseEntity.ok("Sale canceled successfully");
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error canceling sale: " + e.getMessage()
+            );
+        }
+    }
+
+    
+    
+    @PutMapping("/{saleId}")
+    public ResponseEntity<?> modifySale(
+        @PathVariable String saleId, 
+        @RequestBody SaleDTO updatedSaleDTO
+    ) {
+        try {
+            // Get existing sale
+            Sale existingSale = saleRepository.findById(saleId)
+                .orElseThrow(() -> new JobPortalException("Sale not found"));
+                
+            // Merge updates - only update fields that are provided
+            if (updatedSaleDTO.getProducts() != null) {
+                existingSale.setProducts(updatedSaleDTO.getProducts());
+            }
+            if (updatedSaleDTO.getPaymentStatus() != null) {
+                existingSale.setPaymentStatus(updatedSaleDTO.getPaymentStatus());
+            }
+            // Continue for other fields...
+            
+            // Recalculate totals if products were updated
+            if (updatedSaleDTO.getProducts() != null) {
+                double totalRevenue = 0, totalCost = 0;
+                for (SaleDTO.ProductSaleInfo product : updatedSaleDTO.getProducts()) {
+                    totalRevenue += product.getQuantitySold() * product.getSellingPrice();
+                    totalCost += product.getQuantitySold() * product.getPurchasePrice();
+                }
+                existingSale.setTotalRevenue(totalRevenue);
+                existingSale.setTotalCost(totalCost);
+                existingSale.setProfitLoss(totalRevenue - totalCost);
+            }
+            
+            Sale updatedSale = saleRepository.save(existingSale);
+            return ResponseEntity.ok(updatedSale.toDTO());
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error modifying sale: " + e.getMessage()
+            );
+        }
+    }
+
+    @PostMapping("/{saleId}/payments")
+    public ResponseEntity<?> recordPayment(@PathVariable String saleId, @RequestBody SaleDTO.PaymentRecord paymentRecord) {
+        try {
+            SaleDTO updatedSale = saleService.recordPayment(saleId, paymentRecord);
+            return ResponseEntity.ok(updatedSale);
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(
+                "Error recording payment: " + e.getMessage()
+            );
+        }
+    }
+
+    @GetMapping
+    public ResponseEntity<?> getAllSales() {
+        try {
+            return ResponseEntity.ok(saleService.getAllSales());
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(
+                "Error fetching sales: " + e.getMessage()
+            );
+        }
+    }
+
+    @GetMapping("/{saleId}")
+    public ResponseEntity<?> getSaleById(@PathVariable String saleId) {
+        try {
+            SaleDTO sale = saleService.getSaleById(saleId);
+            return ResponseEntity.ok(sale);
+        } catch (JobPortalException e) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
+                "Sale not found with ID: " + saleId
+            );
+        }
+    }
+    
+    @GetMapping("/business/{businessId}")
+    public ResponseEntity<List<SaleDTO>> getSalesByBusinessId(@PathVariable String businessId) {
+        return ResponseEntity.ok(saleService.getAllSalesByBusinessId(businessId));
+    }
+    
+    @GetMapping("/business/{businessId}/pending")
+    public ResponseEntity<List<SaleDTO>> getPendingPayments(@PathVariable String businessId) {
+        return ResponseEntity.ok(saleService.getPendingPayments(businessId));
+    }
+    
+    @GetMapping("/business/{businessId}/alerts")
+    public ResponseEntity<List<SaleDTO>> getPaymentAlerts(@PathVariable String businessId) {
+        return ResponseEntity.ok(saleService.checkPaymentAlerts(businessId));
+    }
+}

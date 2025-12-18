@@ -1,0 +1,160 @@
+package com.Invvo.api;
+
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.dto.ProductDetailsDTO;
+import com.Invvo.dto.ProductResponseDTO;
+import com.Invvo.service.ProductService;
+import com.Invvo.service.ProductDetailsService;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.InputStream;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+@RestController
+@RequestMapping("/product-excel")
+@CrossOrigin
+public class ProductExcelApi { 
+
+    @Autowired
+    private ProductService productService;
+
+    @Autowired
+    private ProductDetailsService productDetailsService;
+
+    @PostMapping("/upload")
+    public ResponseEntity<?> uploadExcelFile(@RequestParam("file") MultipartFile file) {
+        if (file.isEmpty()) {
+            return ResponseEntity.badRequest().body("Error: Uploaded file is empty.");
+        }
+
+        if (!file.getOriginalFilename().endsWith(".xlsx")) {
+            return ResponseEntity.badRequest().body("Error: Only Excel files (.xlsx) are supported.");
+        }
+
+        List<String> errors = new ArrayList<>();
+        List<ProductResponseDTO> savedProducts = new ArrayList<>();
+
+        try (InputStream inputStream = file.getInputStream();
+             Workbook workbook = new XSSFWorkbook(inputStream)) {
+
+            Sheet sheet = workbook.getSheetAt(0);
+
+            if (sheet.getPhysicalNumberOfRows() <= 1) {
+                return ResponseEntity.badRequest().body("Error: Excel file is empty or missing data.");
+            }
+
+            for (Row row : sheet) {
+                if (row.getRowNum() == 0) continue; // Skip header row
+
+                try {
+                    // Read and validate ProductDetails
+                    String name = getStringValue(row.getCell(0), "Product Name", errors);
+                    String category = getStringValue(row.getCell(1), "Category", errors);
+                    String description = getStringValue(row.getCell(2), "Description", errors);
+                    double price = getNumericValue(row.getCell(3), "Price", errors);
+
+                    ProductDetailsDTO productDetails = ProductDetailsDTO.builder()
+                            .name(name)
+                            .category(category)
+                            .description(description)
+                            .price(price)
+                            .createdAt(LocalDateTime.now())
+                            .updatedAt(LocalDateTime.now())
+                            .build();
+
+                    // Save ProductDetails first to generate ID
+                    ProductDetailsDTO savedProductDetails = productDetailsService.addProductDetails(productDetails);
+
+                    // Read and validate Product
+                    int currentStock = (int) getNumericValue(row.getCell(4), "Current Stock", errors);
+                    int reorderPoint = (int) getNumericValue(row.getCell(5), "Reorder Point", errors);
+                    int safetyStock = (int) getNumericValue(row.getCell(6), "Safety Stock", errors);
+                    int leadTime = (int) getNumericValue(row.getCell(7), "Lead Time", errors);
+                    double cogs = getNumericValue(row.getCell(8), "COGS", errors);
+                    double avgDailySales = getNumericValue(row.getCell(9), "Avg Daily Sales", errors);
+
+                    ProductDTO product = ProductDTO.builder()
+                            .businessId("INNVOB00002") // Set business ID manually or dynamically
+                            .productDetailId(savedProductDetails.getId())
+                            .currentStock(currentStock)
+                            .reorderPoint(reorderPoint)
+                            .safetyStock(safetyStock)
+                            .leadTime(leadTime)
+                            .cogs(cogs)
+                            .avgDailySales(avgDailySales)
+                            .createdAt(LocalDateTime.now())
+                            .updatedAt(LocalDateTime.now())
+                            .build();
+
+                    // Save Product
+                    ProductDTO savedProduct = productService.addProduct(product);
+
+                    // Create response DTO
+                    ProductResponseDTO productResponse = ProductResponseDTO.builder()
+                            .id(savedProduct.getId())
+                            .businessId(savedProduct.getBusinessId())
+                            .currentStock(savedProduct.getCurrentStock())
+                            .reorderPoint(savedProduct.getReorderPoint())
+                            .safetyStock(savedProduct.getSafetyStock())
+                            .leadTime(savedProduct.getLeadTime())
+                            .cogs(savedProduct.getCogs())
+                            .avgDailySales(savedProduct.getAvgDailySales())
+                            .createdAt(savedProduct.getCreatedAt())
+                            .updatedAt(savedProduct.getUpdatedAt())
+                            .productName(savedProductDetails.getName())
+                            .category(savedProductDetails.getCategory())
+                            .description(savedProductDetails.getDescription())
+                            .price(savedProductDetails.getPrice())
+                            .build();
+
+                    savedProducts.add(productResponse);
+
+                } catch (Exception e) {
+                    errors.add("Row " + (row.getRowNum() + 1) + ": " + e.getMessage());
+                }
+            }
+
+            if (!errors.isEmpty()) {
+                return ResponseEntity.badRequest().body(errors);
+            }
+
+            return ResponseEntity.ok("Excel file processed successfully. " + savedProducts.size() + " products added.");
+
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body("Error processing Excel file: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Extracts and validates string values from Excel cells.
+     */
+    private String getStringValue(Cell cell, String fieldName, List<String> errors) {
+        if (cell == null || cell.getCellType() == CellType.BLANK) {
+            errors.add(fieldName + " is missing.");
+            return "";
+        }
+        return cell.getStringCellValue().trim();
+    }
+
+    /**
+     * Extracts and validates numeric values from Excel cells.
+     */
+    private double getNumericValue(Cell cell, String fieldName, List<String> errors) {
+        if (cell == null || cell.getCellType() == CellType.BLANK) {
+            errors.add(fieldName + " is missing.");
+            return 0;
+        }
+        if (cell.getCellType() != CellType.NUMERIC) {
+            errors.add(fieldName + " must be a number.");
+            return 0;
+        }
+        return cell.getNumericCellValue();
+    }
+}

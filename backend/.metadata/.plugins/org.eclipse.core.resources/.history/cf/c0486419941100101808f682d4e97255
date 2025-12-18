@@ -1,0 +1,76 @@
+package com.Invvo.dto;
+
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.util.Date;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import com.Invvo.entity.Seller;
+
+@Data
+@Builder
+@AllArgsConstructor
+@NoArgsConstructor
+public class SellerDTO {
+    private String id;
+    private String businessId;
+    private String name;
+    private String contact;
+    private String email;
+    private String gstNo;
+    private String address;
+
+    private List<ProductInfo> products; 
+
+    private Date createdAt;
+    private Date updatedAt;
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor(access = AccessLevel.PUBLIC)
+    @Builder
+    public static class ProductInfo {
+        private String productId;
+        private String productName;
+        private double price;
+    }
+
+    public Seller toEntity() {
+        return Seller.builder()
+                .id(this.id)
+                .businessId(this.businessId)
+                .name(this.name)
+                .contact(this.contact)
+                .email(this.email)
+                .gstNo(this.gstNo)
+                .address(this.address)
+                .products(this.products != null ? this.products.stream()
+                        .map(p -> new Seller.ProductInfo(p.getProductId(), p.getProductName(), p.getPrice()))
+                        .collect(Collectors.toList()) : null)
+                .createdAt(this.createdAt)
+                .updatedAt(this.updatedAt)
+                .build();
+    }
+
+    public static SellerDTO fromEntity(Seller seller) {
+        return SellerDTO.builder()
+                .id(seller.getId())
+                .businessId(seller.getBusinessId())
+                .name(seller.getName())
+                .contact(seller.getContact())
+                .email(seller.getEmail())
+                .gstNo(this.gstNo)
+                .address(this.address)
+                .products(seller.getProducts() != null ? seller.getProducts().stream()
+                        .map(p -> new SellerDTO.ProductInfo(p.getProductId(), p.getProductName(), p.getPrice()))
+                        .collect(Collectors.toList()) : null)
+                .createdAt(seller.getCreatedAt())
+                .updatedAt(seller.getUpdatedAt())
+                .build();
+    }
+}

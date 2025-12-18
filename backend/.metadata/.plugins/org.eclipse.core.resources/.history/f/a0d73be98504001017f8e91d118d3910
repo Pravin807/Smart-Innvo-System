@@ -1,0 +1,47 @@
+package com.Invvo.service;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import com.Invvo.dto.BusinessProfileDTO;
+import com.Invvo.entity.BusinessProfile;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.repository.BusinessProfileRepository;
+import com.Invvo.utility.Utilities;
+
+@Service
+public class BusinessProfileServiceImpl implements BusinessProfileService {
+
+    @Autowired
+    private BusinessProfileRepository businessProfileRepository;
+
+    @Override
+    public String createBusinessProfile() throws JobPortalException {
+        BusinessProfile profile = new BusinessProfile();
+        long sequence = Utilities.getNextSequence("profiles");
+        String businessId = String.format("INNVB%05d", sequence);
+        profile.setId(businessId);
+        businessProfileRepository.save(profile);
+        return profile.getId();
+    }
+
+    @Override
+    public BusinessProfileDTO getBusinessProfile(String id) throws JobPortalException {
+        return businessProfileRepository.findById(id).orElseThrow(() -> new JobPortalException("BUSINESS_PROFILE_NOT_FOUND")).toDTO();
+    }
+
+    @Override
+    public BusinessProfileDTO updateBusinessProfile(BusinessProfileDTO dto) throws JobPortalException {
+        return businessProfileRepository.findById(dto.getId())
+                .map(existingProfile -> {
+                    BusinessProfile updatedProfile = dto.toEntity();
+                    return businessProfileRepository.save(updatedProfile).toDTO();
+                })
+                .orElseThrow(() -> new JobPortalException("BUSINESS_PROFILE_NOT_FOUND"));
+        
+       /* businessProfileRepository.findById(dto.getId()).orElseThrow(()->new JobPortalException("BUSINESS_PROFILE_NOT_FOUND"));
+        businessProfileRepository.save(dto.toEntity());
+        return  dto;  */
+    }
+
+	
+}

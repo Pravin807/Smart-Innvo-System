@@ -1,0 +1,115 @@
+package com.Invvo.service;
+
+import java.sql.Date;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+
+import com.Invvo.dto.StockRequestDTO;
+import com.Invvo.entity.Product;
+import com.Invvo.entity.StockRequest;
+import com.Invvo.repository.ProductRepository;
+import com.Invvo.repository.SellerRepository;
+import com.Invvo.repository.StockRequestRepository;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class StockRequestServiceImpl implements StockRequestService {
+    private final StockRequestRepository stockRequestRepository;
+    private final SellerRepository supplierRepository;
+    public final ProductRepository productRepository;
+
+    @Override
+    public StockRequestDTO createStockRequest(StockRequestDTO stockRequestDTO) {
+        supplierRepository.findById(stockRequestDTO.getSupplierId())
+                .orElseThrow(() -> new RuntimeException("Supplier not found"));
+
+        StockRequest stockRequest = stockRequestDTO.toEntity();
+        stockRequest.setId(UUID.randomUUID().toString());
+        stockRequest.setStatus("PENDING");
+        stockRequest.setCreatedAt(new Date(0));
+
+        double totalAmount = stockRequest.getProducts().stream()
+                .mapToDouble(p -> p.getQuantity() * p.getPricePerUnit())
+                .sum();
+        stockRequest.setBillAmount(totalAmount);
+
+        stockRequestRepository.save(stockRequest);
+        return stockRequest.toDTO();
+    }
+
+   
+    @Override
+    public List<StockRequestDTO> getStockRequestsByBusinessId(String businessId) {
+        return stockRequestRepository.findByBusinessId(businessId)
+                .stream()
+                .map(StockRequest::toDTO)
+                .collect(Collectors.toList());
+    }
+    
+    @Override
+    public StockRequestDTO updateStockRequestStatus(String requestId, String status) {
+        StockRequest stockRequest = stockRequestRepository.findById(requestId)
+                .orElseThrow(() -> new RuntimeException("Stock request not found"));
+
+        stockRequest.setStatus(status);
+        Date currentDate = new Date(System.currentTimeMillis());
+
+        if (status.equalsIgnoreCase("APPROVED")) stockRequest.setApprovedAt(currentDate);
+        if (status.equalsIgnoreCase("DISPATCHED")) stockRequest.setDispatchedAt(currentDate);
+        if (status.equalsIgnoreCase("DELIVERED")) stockRequest.setReceivedAt(currentDate);
+
+        if (status.equalsIgnoreCase("APPROVED")) {
+            if (stockRequest.getReceivedAt() == null) {
+                stockRequest.setReceivedAt(currentDate);
+            }
+
+            List<StockRequestDTO.ProductRequest> validProducts = new ArrayList<>();
+            double updatedBillAmount = 0;
+
+            for (StockRequestDTO.ProductRequest productReq : stockRequest.getProducts()) {
+                String productId = productReq.getProductId();
+                Optional<Product> optionalProduct = productRepository.findById(productId);
+
+                if (optionalProduct.isEmpty()) {
+                    System.out.println("⚠️ Product ID not found: " + productId + " – Skipping...");
+                    continue;
+                }
+
+                Product product = optionalProduct.get();
+
+                // ✅ Update stock
+                product.setCurrentStock(product.getCurrentStock() + productReq.getQuantity());
+
+                // ✅ Update lead time
+                if (stockRequest.getCreatedAt() != null) {
+                    long leadTimeMillis = stockRequest.getReceivedAt().getTime() - stockRequest.getCreatedAt().getTime();
+                    int leadTimeDays = (int) TimeUnit.DAYS.convert(leadTimeMillis, TimeUnit.MILLISECONDS);
+                    product.setLeadTime(leadTimeDays);
+                }
+
+                product.setUpdatedAt(currentDate);
+                productRepository.save(product);
+
+                validProducts.add(productReq);
+                updatedBillAmount += productReq.getQuantity() * productReq.getPricePerUnit();
+            }
+
+            if (validProducts.isEmpty()) {
+                throw new RuntimeException("No valid product found for update. Stock not approved.");
+            }
+
+            stockRequest.setProducts(validProducts);
+            stockRequest.setBillAmount(updatedBillAmount);
+        }
+
+        stockRequestRepository.save(stockRequest);
+        return stockRequest.toDTO();
+    }

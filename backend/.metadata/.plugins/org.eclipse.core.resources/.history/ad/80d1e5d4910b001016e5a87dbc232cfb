@@ -1,0 +1,67 @@
+package com.Invvo.api;
+
+import java.util.List;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.CrossOrigin;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.Invvo.dto.ProductDTO;
+import com.Invvo.dto.ProductResponseDTO;
+import com.Invvo.exception.JobPortalException;
+import com.Invvo.service.ProductService;
+
+@RestController
+@RequestMapping("/product")
+@Validated
+@CrossOrigin
+public class ProductApi {
+	
+
+	    @Autowired
+	    private ProductService productService;
+	    
+	    @PostMapping
+	    public ResponseEntity<ProductDTO> addProduct(@RequestBody ProductDTO dto) throws JobPortalException {
+	        return ResponseEntity.ok(productService.addProduct(dto));
+	    }
+
+	    @GetMapping("/business/{businessId}")
+	    public ResponseEntity<List<ProductDTO>> getProducts(@PathVariable String businessId) {
+	        return ResponseEntity.ok(productService.getProductsByBusiness(businessId));
+	    }
+
+	    @PutMapping("/{id}")
+	    public ResponseEntity<ProductDTO> updateProduct(@PathVariable String id, @RequestBody ProductDTO dto) {
+	        return ResponseEntity.ok(productService.updateProduct(id, dto));
+	    }
+
+	    @DeleteMapping("/{id}")
+	    public ResponseEntity<Void> deleteProduct(@PathVariable String id) {
+	    	productService.deleteProduct(id);
+	        return ResponseEntity.noContent().build();
+	    }
+	    
+	  /*  @GetMapping
+	    public ResponseEntity<List<ProductResponseDTO>> getAllProductsResponse() {
+	        return ResponseEntity.ok(productService.getAllProductsResponse());
+	    }*/
+	    @GetMapping
+	    public List<ProductResponseDTO> getAllProducts() {
+	        return productService.getAllProductsResponse();
+	    }
+	    
+	    @GetMapping("/business/{businessId}")
+	    public ResponseEntity<List<ProductResponseDTO>> getProductsWithDetails(@PathVariable String businessId) {
+	        return ResponseEntity.ok(productService.getProductsByBusinessResponse(businessId));
+	    }
+}
